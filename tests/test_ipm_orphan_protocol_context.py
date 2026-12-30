@@ -137,3 +137,43 @@ def test_pendencia_usa_processo_recuperado_da_remessa():
     assert 'r.numero_processo as numero_processo_remessa' in modelo
     assert 'numero_processo_remessa,' in modelo
     assert 'coalesce(d.valor_protocolo_cogestao, d.valor_protocolo)' in modelo
+
+
+def test_associacao_manual_da_contexto_ao_protocolo_sem_processo():
+    modelo = (
+        MODELS / 'intermediate' / 'int_ipm_processos_remessas.sql'
+    ).read_text()
+
+    trecho = modelo.split('), processos_manuais_sem_processo as (', 1)[1]
+    trecho = trecho.split('), processos as (', 1)[0]
+    assert 'from protocolos_sem_processo protocolo' in trecho
+    assert 'join manuais manual' in trecho
+    assert (
+        'manual.numero_protocolo = protocolo.numero_protocolo' in trecho
+    )
+    assert (
+        'manual.competencia_producao = protocolo.competencia_producao'
+        in trecho
+    )
+    # Contexto automático (cogestão ou remessa única) continua prevalecendo.
+    assert 'from processos_associados associado' in trecho
+    assert 'from processos_recuperados recuperado' in trecho
+
+    processos = modelo.split('), processos as (', 1)[1]
+    processos = processos.split('), candidatos_spu as (', 1)[0]
+    assert 'select * from processos_manuais_sem_processo' in processos
+    # A associação manual precisa estar definida antes de ser usada.
+    assert modelo.index('), manuais as (') < modelo.index(
+        '), processos_manuais_sem_processo as ('
+    )
+
+
+def test_protocolo_sem_processo_associado_resolve_pela_remessa_manual():
+    modelo = (
+        MODELS / 'intermediate' / 'int_ipm_processos_remessas.sql'
+    ).read_text()
+
+    trecho = modelo.split('), resolvidos_manuais as (', 1)[1]
+    assert "'manual'::text as origem_associacao" in trecho
+    assert 'r.cd_remessa = manual.cd_remessa' in trecho
+    assert 'from processos' in trecho
