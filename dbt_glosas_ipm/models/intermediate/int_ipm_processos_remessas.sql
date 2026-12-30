@@ -68,10 +68,6 @@ where quantidade_candidatos = 1
       where associado.numero_protocolo
             = candidatos_sem_processo.numero_protocolo
   )
-), processos as (
-    select * from processos_associados
-    union
-    select * from processos_recuperados
 ), manuais as (
     select
         upper(btrim(numero_processo)) as numero_processo_normalizado,
@@ -79,6 +75,37 @@ where quantidade_candidatos = 1
         upper(btrim(nr)) as numero_protocolo,
         cd_remessa
     from {{ source('prontocardio', 'associacoes_remessas_ipm_manuais') }}
+), processos_manuais_sem_processo as (
+    -- Protocolo do demonstrativo sem processo (a cogestão do SPU não foi
+    -- lida ou não trouxe o NR): o processo e a remessa informados pelo
+    -- usuário na Associação Manual passam a ser o contexto do protocolo.
+    select distinct
+        manual.numero_processo_normalizado as numero_processo,
+        protocolo.competencia_producao,
+        protocolo.numero_protocolo,
+        protocolo.valor_protocolo
+    from protocolos_sem_processo protocolo
+    join manuais manual
+      on manual.numero_protocolo = protocolo.numero_protocolo
+     and manual.competencia_producao = protocolo.competencia_producao
+    where not exists (
+        select 1
+        from processos_associados associado
+        where associado.numero_protocolo = protocolo.numero_protocolo
+    )
+      and not exists (
+        select 1
+        from processos_recuperados recuperado
+        where recuperado.numero_protocolo = protocolo.numero_protocolo
+          and recuperado.competencia_producao
+              = protocolo.competencia_producao
+    )
+), processos as (
+    select * from processos_associados
+    union
+    select * from processos_recuperados
+    union
+    select * from processos_manuais_sem_processo
 ), candidatos_spu as (
     select distinct
         p.numero_processo,
