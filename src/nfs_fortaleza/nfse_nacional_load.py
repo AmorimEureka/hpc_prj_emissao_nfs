@@ -1,7 +1,7 @@
-"""Carga das NFS-e recebidas do Emissor Nacional no PostgreSQL.
+"""Carga das NFS-e recebidas e emitidas do Emissor Nacional no PostgreSQL.
 
-Tabela própria (``nfse_nacional_recebidas``), com as colunas que a fila do
-Contas a Pagar usa de ``nfse_xml_tomador`` e mais:
+Tabelas próprias (``nfse_nacional_recebidas`` e ``nfse_nacional_emitidas``),
+com as colunas que a fila do Contas a Pagar usa de ``nfse_xml_tomador`` e mais:
 
 * ``chave_acesso`` (PK): identifica a nota no ambiente nacional;
 * ``situacao_nfse``: gerada / cancelada / substituida (eventos da nota);
@@ -27,6 +27,7 @@ from nfs_fortaleza.nfse_nacional import ClienteNfseNacional, nota_para_linha
 logger = logging.getLogger(__name__)
 
 TABELA_PADRAO = "nfse_nacional_recebidas"
+TABELA_EMITIDAS = "nfse_nacional_emitidas"
 
 COLUNAS_TEXTO = (
     "inscricao_consulta", "situacao_nfse", "numero_nfse", "codigo_verificacao_nfse",
@@ -187,6 +188,44 @@ def sincronizar_recebidas(
     cliente_factory: Callable[[str, str], ClienteNfseNacional] | None = None,
 ) -> ResumoNacional:
     """Lista as NFS-e recebidas no período, lê as novas/pendentes e grava."""
+    return _sincronizar(
+        conexao, schema, credenciais, inicio, fim,
+        listar=lambda cliente, ini, fi: cliente.listar_recebidas(ini, fi),
+        tabela=tabela, revisitar_apos=revisitar_apos, cliente_factory=cliente_factory,
+    )
+
+
+def sincronizar_emitidas(
+    conexao,
+    schema: str,
+    credenciais: list[tuple[str, str]],
+    inicio: date,
+    fim: date,
+    *,
+    tabela: str = TABELA_EMITIDAS,
+    revisitar_apos: timedelta = timedelta(hours=24),
+    cliente_factory: Callable[[str, str], ClienteNfseNacional] | None = None,
+) -> ResumoNacional:
+    """Lista as NFS-e emitidas pelas inscrições no período, lê e grava."""
+    return _sincronizar(
+        conexao, schema, credenciais, inicio, fim,
+        listar=lambda cliente, ini, fi: cliente.listar_emitidas(ini, fi),
+        tabela=tabela, revisitar_apos=revisitar_apos, cliente_factory=cliente_factory,
+    )
+
+
+def _sincronizar(
+    conexao,
+    schema: str,
+    credenciais: list[tuple[str, str]],
+    inicio: date,
+    fim: date,
+    *,
+    listar: Callable[[ClienteNfseNacional, date, date], list],
+    tabela: str,
+    revisitar_apos: timedelta,
+    cliente_factory: Callable[[str, str], ClienteNfseNacional] | None,
+) -> ResumoNacional:
     fabrica = cliente_factory or (lambda inscricao, senha: ClienteNfseNacional(inscricao, senha))
     resumo = ResumoNacional()
     garantir_tabela(conexao, schema, tabela)
@@ -195,7 +234,7 @@ def sincronizar_recebidas(
         resumo.inscricoes += 1
         cliente = fabrica(inscricao, senha)
         cliente.login()
-        listadas = {n.chave_acesso: n for n in cliente.listar_recebidas(inicio, fim)}
+        listadas = {n.chave_acesso: n for n in listar(cliente, inicio, fim)}
         resumo.listadas += len(listadas)
         pendentes = chaves_a_revisitar(
             conexao, schema, listadas, tabela=tabela, revisitar_apos=revisitar_apos

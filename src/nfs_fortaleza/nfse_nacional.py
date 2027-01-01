@@ -1,4 +1,4 @@
-"""NFS-e RECEBIDAS do Emissor Nacional (www.nfse.gov.br/EmissorNacional).
+"""NFS-e RECEBIDAS e EMITIDAS do Emissor Nacional (www.nfse.gov.br/EmissorNacional).
 
 Com a migração de Fortaleza para o ambiente nacional, as notas de serviços
 tomados deixam de sair no ISS Fortaleza. No Emissor Nacional o download do
@@ -8,7 +8,8 @@ dados em HTML, nas abas "NFS-e", "Pessoas", "Serviço" e "Outros Tributos".
 Este módulo:
 
 * faz login com CPF/CNPJ + senha (formulário com token anti-forgery, sem captcha);
-* percorre a lista "NFS-e Recebidas" por período (o portal aceita até 30 dias);
+* percorre as listas "NFS-e Recebidas" e "NFS-e Emitidas" por período (o
+  portal aceita até 30 dias);
 * lê cada nota em ``/Notas/Visualizar/Index/<chave de acesso>``;
 * converte a página em ``{secao: {painel: {rotulo: valor}}}`` e mapeia para as
   mesmas colunas que a fila do Contas a Pagar usa de ``nfse_xml_tomador``.
@@ -46,7 +47,10 @@ SECOES_ABAS = {
 _RE_TOKEN = re.compile(
     r'name="__RequestVerificationToken"\s+type="hidden"\s+value="([^"]+)"'
 )
-_RE_CHAVE = re.compile(r"/Notas/Visualizar/Index/(\d{50})")
+# Nas recebidas a chave tem 50 dígitos; nas emitidas o portal usa 50
+# caracteres alfanuméricos (o número da NFS-e continua nas posições 24–36).
+_RE_CHAVE = re.compile(r"/Notas/Visualizar/Index/([0-9A-Za-z]{50})")
+_RE_CHAVE_VALIDA = re.compile(r"[0-9A-Za-z]{50}")
 _RE_TAG = re.compile(r"<[^>]+>")
 _RE_ESPACOS = re.compile(r"\s+")
 _RE_SCRIPT = re.compile(r"<script\b.*?</script>", re.S | re.I)
@@ -134,7 +138,7 @@ def numero_nfse_da_chave(chave: str) -> str | None:
     Leiaute: cMunEmi(7) + ambGer(1) + tpInsc(1) + inscrição(14) + nNFSe(13)
     + AAMM(4) + código numérico(9) + DV(1).
     """
-    if not chave or len(chave) != 50 or not chave.isdigit():
+    if not chave or len(chave) != 50 or not chave[23:36].isdigit():
         return None
     return str(int(chave[23:36]))
 
@@ -191,7 +195,11 @@ class NotaListada:
 
 
 def parse_lista_recebidas(html: str) -> list[NotaListada]:
-    """Linhas da tabela "NFS-e Recebidas"."""
+    """Linhas das tabelas "NFS-e Recebidas" e "NFS-e Emitidas".
+
+    Nas emitidas a coluna de data é ``td-data`` e a pessoa da linha é o
+    tomador (fica em ``emitente_documento``/``emitente_nome``).
+    """
     notas: list[NotaListada] = []
     for linha in re.split(r"<tr\s+data-chave=", html)[1:]:
         linha = linha.split("</tr>", 1)[0]
@@ -210,7 +218,10 @@ def parse_lista_recebidas(html: str) -> list[NotaListada]:
         notas.append(
             NotaListada(
                 chave_acesso=chave.group(1),
-                data_geracao=texto(celulas.get("td-datahora", "")) or None,
+                data_geracao=texto(
+                    celulas.get("td-datahora") or celulas.get("td-data") or ""
+                )
+                or None,
                 emitente_documento=digitos(documento.group(1)) if documento else None,
                 emitente_nome=nome or None,
                 competencia=texto(celulas.get("td-competencia", "")) or None,
@@ -380,7 +391,9 @@ def nota_para_linha(
         "chave_acesso": chave_acesso,
         "inscricao_consulta": inscricao_consulta,
         "situacao_nfse": situacao,
-        "numero_nfse": numero_nfse_da_chave(chave_acesso),
+        "numero_nfse": numero_nfse_da_chave(chave_acesso)
+        or digitos(v("nfse", "Número"))
+        or digitos(v("issqn", "Número da NFS-e")),
         "codigo_verificacao_nfse": None,
         "numero_dps": v("dps", "Número"),
         "serie_dps": v("dps", "Série"),
@@ -522,12 +535,18 @@ class ClienteNfseNacional:
         raise SessaoExpiradaNfseNacional(f"Não foi possível abrir {caminho}.")
 
     def listar_recebidas(self, inicio: date, fim: date) -> list[NotaListada]:
+        return self._listar("Notas/Recebidas", inicio, fim)
+
+    def listar_emitidas(self, inicio: date, fim: date) -> list[NotaListada]:
+        return self._listar("Notas/Emitidas", inicio, fim)
+
+    def _listar(self, caminho: str, inicio: date, fim: date) -> list[NotaListada]:
         notas: dict[str, NotaListada] = {}
         for ini, fi in janelas(inicio, fim):
             pagina = 1
             while True:
                 html = self._get(
-                    "Notas/Recebidas",
+                    caminho,
                     pg=pagina,
                     executar=1,
                     busca="",
@@ -545,8 +564,8 @@ class ClienteNfseNacional:
         return list(notas.values())
 
     def visualizar(self, chave_acesso: str) -> dict[str, Any]:
-        if not re.fullmatch(r"\d{50}", chave_acesso):
-            raise ValueError("Chave de acesso deve ter 50 dígitos.")
+        if not _RE_CHAVE_VALIDA.fullmatch(chave_acesso or ""):
+            raise ValueError("Chave de acesso deve ter 50 caracteres alfanuméricos.")
         html = self._get(f"Notas/Visualizar/Index/{chave_acesso}")
         time.sleep(self.pausa_segundos)
         return parse_visualizacao(html)

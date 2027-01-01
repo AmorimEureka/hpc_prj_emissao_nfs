@@ -27,6 +27,7 @@ Emissão e extração são funcionalidades independentes:
 | `extracao_nfse` | Consultar notas existentes, baixar XML e carregar `nfse_xml` | A cada 15 minutos ou manualmente |
 | `extracao_nfse_tomador` | Baixar as NFS-e **recebidas** (Serviços Tomados) e carregar `nfse_xml_tomador` para o Contas a Pagar | A cada 2 horas, 07h40–19h40, seg–sáb, ou manualmente |
 | `extracao_nfse_nacional_recebidas` | Ler as NFS-e **recebidas** no Emissor Nacional (nfse.gov.br) pela tela Visualizar e carregar `nfse_nacional_recebidas` | De hora em hora (minuto 50), todos os dias, ou manualmente |
+| `extracao_nfse_nacional_emitidas` | Ler as NFS-e **emitidas** pelas inscrições no Emissor Nacional pela tela Visualizar e carregar `nfse_nacional_emitidas` (Acompanhamento Particular) | De hora em hora (minuto 20), todos os dias, ou manualmente |
 | `extracao_demonstrativo_conta_ipm` | Extrair contas médicas e carregar `demonstrativo_conta_ipm` | Diariamente às 04:00 ou manualmente |
 | `extracao_processos_virtuais_spu` | Extrair processos e PDFs IPM do SPU | Diariamente às 08:20 (Fortaleza) ou manualmente |
 | `extracao_documentos_financeiros_spu` | Ler empenho, NFS-e e comprovante de pagamento do IPM no SPU | Acionada depois dos relatórios SPU ou manualmente |
@@ -931,6 +932,26 @@ docker exec -it prj-web-nfs_1f87bb-scheduler-1 \
   --run-id "nacional_manual_$(date +%Y%m%d_%H%M%S)" \
   --conf '{"datainicio":"2026-11-01","datafim":"2026-11-30"}'
 ```
+
+### NFS-e emitidas no Emissor Nacional — `extracao_nfse_nacional_emitidas`
+
+Mesmo cliente, login e leitura da tela Visualizar das recebidas, mas na lista
+**NFS-e Emitidas** (`/Notas/Emitidas`) de cada inscrição de
+`NFSE_NACIONAL_INSCRICOES`. Grava em `api_prontocardio.nfse_nacional_emitidas`
+(mesmas colunas de `nfse_nacional_recebidas`; o tomador fica em `tomador_cnpj`,
+com CPF ou CNPJ), que a API usa para localizar a NFS-e de cada atendimento no
+Acompanhamento Particular.
+
+Diferenças do portal nas emitidas: o link "Visualizar" usa 50 caracteres
+alfanuméricos (a chave das recebidas tem só dígitos), a data da lista fica em
+`td-data` e, quando a chave não traz o número, ele vem do campo "Número" do
+cabeçalho.
+
+| Variável | Padrão |
+|---|---|
+| `NFSE_NACIONAL_EMITIDAS_SCHEDULE` | `20 * * * *` |
+| `NFSE_NACIONAL_EMITIDAS_TABLE` | `nfse_nacional_emitidas` |
+| `NFSE_NACIONAL_JANELA_DIAS` / `NFSE_NACIONAL_REVISITAR_HORAS` | compartilhadas com as recebidas |
 
 ### Uso pela linha de comando
 

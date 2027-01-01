@@ -538,3 +538,96 @@ def test_sincronizar_le_so_pendentes_e_isola_falhas():
     gravada = gravar.call_args_list[0].args[2][0]
     assert gravada["inscricao_consulta"] == "11444777000161"
     assert gravada["competencia_nfse"] == "2026-12-01"
+
+
+# ---------------------------------------------------------------- emitidas
+
+# Nas emitidas o portal usa 50 caracteres alfanuméricos no link "Visualizar".
+CHAVE_EMITIDA = CHAVE[:45] + "AB" + CHAVE[47:]
+
+
+def _lista_emitidas(chaves):
+    linhas = "".join(
+        f'<tr data-chave="cifrada{i}" data-situacao="P100_GERADA" data-valor="150,00">'
+        '<td class="td-data"> 29/12/26 </td>'
+        '<td class="td-competencia" style="text-align:center;"> 12/2026 </td>'
+        '<td class="td-texto-grande"><div><img title="Tomador" src="/EmissorNacional/img/tb-tomador.svg" />'
+        '<span class="cnpj">111.222.333-44</span> - PACIENTE FICTICIO </div></td>'
+        '<td class="td-center"> - </td><td class="td-valor"> 150,00 </td>'
+        '<td class="td-situacao"><img src="/EmissorNacional/img/tb-gerada.svg" title="NFS-e emitida"></td>'
+        '<td class="td-opcoes"><div class="list-group menu-content">'
+        f'<a href="/EmissorNacional/Notas/Visualizar/Index/{c}" class="list-group-item">V</a>'
+        '<button class="list-group-item btnCancelar">C</button></div></td></tr>'
+        for i, c in enumerate(chaves)
+    )
+    return f"<table><tbody>{linhas}</tbody></table>"
+
+
+def test_lista_emitidas_com_chave_alfanumerica_e_coluna_td_data():
+    notas = parse_lista_recebidas(_lista_emitidas([CHAVE_EMITIDA]))
+
+    assert notas == [
+        NotaListada(
+            CHAVE_EMITIDA, "29/12/26", "11122233344", "PACIENTE FICTICIO", "12/2026", Decimal("150.00"), "NFS-e emitida"
+        )
+    ]
+
+
+def test_numero_da_nfse_com_chave_alfanumerica():
+    assert numero_nfse_da_chave(CHAVE_EMITIDA) == "42"
+    assert numero_nfse_da_chave("X" * 50) is None
+
+
+def test_numero_vem_do_cabecalho_quando_a_chave_nao_tem_o_numero():
+    chave = "A" * 50
+    linha = nota_para_linha(chave, parse_visualizacao(_visualizar_layout_novo()))
+
+    assert linha["numero_nfse"] == "42"
+    assert linha["chave_acesso"] == chave
+
+
+def test_visualizar_aceita_chave_alfanumerica():
+    session = MagicMock(headers={})
+    session.get.return_value = _resposta(_visualizar_layout_novo())
+
+    secoes = _cliente(session).visualizar(CHAVE_EMITIDA)
+
+    assert session.get.call_args.args[0].endswith(f"/Notas/Visualizar/Index/{CHAVE_EMITIDA}")
+    assert secoes["cabecalho"]["Informações da NFS-e"]["Número"] == "42"
+    with pytest.raises(ValueError):
+        _cliente(session).visualizar(CHAVE_EMITIDA[:-1] + "-")
+
+
+def test_listar_emitidas_usa_a_lista_de_emitidas():
+    session = MagicMock(headers={})
+    session.get.return_value = _resposta(_lista_emitidas([CHAVE_EMITIDA]))
+
+    notas = _cliente(session).listar_emitidas(date(2026, 12, 24), date(2026, 12, 30))
+
+    assert [n.chave_acesso for n in notas] == [CHAVE_EMITIDA]
+    assert session.get.call_args.args[0].endswith("/Notas/Emitidas")
+
+
+def test_sincronizar_emitidas_grava_na_tabela_de_emitidas():
+    cliente = MagicMock()
+    cliente.listar_emitidas.return_value = [
+        NotaListada(CHAVE_EMITIDA, "29/12/26", None, None, "12/2026", Decimal("150.00"), None)
+    ]
+    cliente.visualizar.return_value = parse_visualizacao(_visualizar_layout_novo())
+    with (
+        patch.object(carga, "garantir_tabela") as garantir,
+        patch.object(carga, "chaves_a_revisitar", return_value={CHAVE_EMITIDA}),
+        patch.object(carga, "gravar", side_effect=lambda _c, _s, linhas, tabela: len(linhas)) as gravar,
+    ):
+        resumo = carga.sincronizar_emitidas(
+            MagicMock(), "api_prontocardio", [("11444777000161", "x")], date(2026, 12, 24), date(2026, 12, 30),
+            cliente_factory=lambda inscricao, senha: cliente,
+        )
+
+    cliente.listar_recebidas.assert_not_called()
+    assert garantir.call_args.args[2] == "nfse_nacional_emitidas"
+    assert gravar.call_args.kwargs["tabela"] == "nfse_nacional_emitidas"
+    assert resumo.gravadas == 1
+    gravada = gravar.call_args.args[2][0]
+    assert gravada["chave_acesso"] == CHAVE_EMITIDA
+    assert gravada["numero_nfse"] == "42"
