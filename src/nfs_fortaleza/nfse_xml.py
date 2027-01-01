@@ -95,6 +95,15 @@ def _filter_new_nfse_records(
             prestador_cnpj=record.get("prestador_cnpj"),
             numero_nfse=record.get("numero_nfse"),
         )
+        # Nota já gravada a partir do Emissor Nacional (sem código de
+        # verificação, identificada por CNPJ do prestador + número).
+        por_numero = nfse_identity(
+            None,
+            prestador_cnpj=record.get("prestador_cnpj"),
+            numero_nfse=record.get("numero_nfse"),
+        )
+        if por_numero is not None and por_numero in known_nfse_keys:
+            continue
         if identity is not None:
             if identity in known_nfse_keys:
                 continue

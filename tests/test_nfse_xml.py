@@ -83,6 +83,27 @@ class NfseIdentityTests(unittest.TestCase):
             },
         )
 
+    def test_skips_invoice_already_loaded_from_emissor_nacional(self) -> None:
+        # Linha gravada pelo Emissor Nacional: sem código de verificação,
+        # identificada por CNPJ do prestador + número.
+        existing = {("prestador_numero_nfse", "11111111000111", "1")}
+        records = [
+            {
+                "codigo_verificacao_nfse": "CHAVE-1",
+                "prestador_cnpj": "11.111.111/0001-11",
+                "numero_nfse": "0001",
+            },
+            {
+                "codigo_verificacao_nfse": "CHAVE-2",
+                "prestador_cnpj": "11.111.111/0001-11",
+                "numero_nfse": "0002",
+            },
+        ]
+
+        result = list(_filter_new_nfse_records(records, existing))
+
+        self.assertEqual(result, [records[1]])
+
     def test_dlt_resource_does_not_yield_an_existing_invoice(self) -> None:
         xml = b"""
         <CompNfse>

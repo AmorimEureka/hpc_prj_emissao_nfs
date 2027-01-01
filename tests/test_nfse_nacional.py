@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+import hashlib
+import json
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
@@ -608,26 +610,123 @@ def test_listar_emitidas_usa_a_lista_de_emitidas():
     assert session.get.call_args.args[0].endswith("/Notas/Emitidas")
 
 
-def test_sincronizar_emitidas_grava_na_tabela_de_emitidas():
+CHAVE_NO_ISS = CHAVE[:23] + "0000000000043" + CHAVE[36:]
+AGORA = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
+
+
+def _cliente_emitidas(*chaves):
     cliente = MagicMock()
     cliente.listar_emitidas.return_value = [
-        NotaListada(CHAVE_EMITIDA, "29/12/26", None, None, "12/2026", Decimal("150.00"), None)
+        NotaListada(c, "29/12/26", None, None, "12/2026", Decimal("150.00"), None) for c in chaves
     ]
     cliente.visualizar.return_value = parse_visualizacao(_visualizar_layout_novo())
+    return cliente
+
+
+def _sincronizar_emitidas(cliente, gravadas=None, nacionais=None):
     with (
+        patch.object(carga, "notas_ja_gravadas", return_value=gravadas or {}) as ja_gravadas,
+        patch.object(carga, "nacionais_ja_gravadas", return_value=nacionais or {}),
+        patch.object(carga, "gravar_nfse_xml", side_effect=lambda _c, _s, regs, tabela: len(regs)) as gravar,
         patch.object(carga, "garantir_tabela") as garantir,
-        patch.object(carga, "chaves_a_revisitar", return_value={CHAVE_EMITIDA}),
-        patch.object(carga, "gravar", side_effect=lambda _c, _s, linhas, tabela: len(linhas)) as gravar,
     ):
         resumo = carga.sincronizar_emitidas(
-            MagicMock(), "api_prontocardio", [("11444777000161", "x")], date(2026, 12, 24), date(2026, 12, 30),
-            cliente_factory=lambda inscricao, senha: cliente,
+            MagicMock(), "api_prontocardio", [("11222333000181", "x")], date(2026, 12, 24), date(2026, 12, 30),
+            cliente_factory=lambda inscricao, senha: cliente, agora=AGORA,
         )
+    garantir.assert_not_called()
+    return resumo, gravar, ja_gravadas
+
+
+def test_sincronizar_emitidas_grava_em_nfse_xml_no_formato_do_iss():
+    cliente = _cliente_emitidas(CHAVE_EMITIDA)
+
+    resumo, gravar, ja_gravadas = _sincronizar_emitidas(cliente)
 
     cliente.listar_recebidas.assert_not_called()
-    assert garantir.call_args.args[2] == "nfse_nacional_emitidas"
-    assert gravar.call_args.kwargs["tabela"] == "nfse_nacional_emitidas"
+    assert list(ja_gravadas.call_args.args[2]) == [("11222333000181", "42")]
+    assert gravar.call_args.kwargs["tabela"] == "nfse_xml"
     assert resumo.gravadas == 1
-    gravada = gravar.call_args.args[2][0]
-    assert gravada["chave_acesso"] == CHAVE_EMITIDA
-    assert gravada["numero_nfse"] == "42"
+    registro = gravar.call_args.args[2][0]
+    assert registro["arquivo_origem"] == f"emissor_nacional/{CHAVE_EMITIDA}"
+    assert registro["row_hash"] == hashlib.sha256(f"emissor_nacional:{CHAVE_EMITIDA}".encode()).hexdigest()
+    assert registro["numero_nfse"] == "42"
+    assert registro["codigo_verificacao_nfse"] is None
+    assert registro["competencia_nfse"] == "2026-12-01-03:00"
+    assert registro["competencia_consulta"] == "202612"
+    assert registro["baixado_em"] == AGORA
+    assert len(registro["_dlt_id"]) == 14
+    campos = json.loads(registro["xml_campos"])
+    assert campos["origem"] == "emissor_nacional"
+    assert campos["chave_acesso"] == CHAVE_EMITIDA
+    assert campos["situacao_nfse"] == "gerada"
+    assert campos["abas"]
+
+
+def test_linha_para_nfse_xml_converte_formatos():
+    linha = {
+        "chave_acesso": CHAVE_EMITIDA,
+        "numero_nfse": "42",
+        "situacao_nfse": "cancelada",
+        "tomador_cnpj": "11122233344",
+        "aliquota": Decimal("2.00"),
+        "valor_servicos": Decimal("150.00"),
+        "iss_retido": "2",
+        "competencia_nfse": None,
+        "data_hora": datetime(2026, 12, 29, 10, tzinfo=timezone.utc),
+        "abas": {"nfse": {}},
+    }
+
+    registro = carga.linha_para_nfse_xml(linha, baixado_em=AGORA, load_id="x")
+
+    assert registro["aliquota"] == "0.0200"
+    assert registro["valor_servicos"] == "150.00"
+    assert registro["tomador_cpf"] == "11122233344"
+    assert registro["tomador_cnpj"] is None
+    assert registro["tomador_indicador_cpf_cnpj"] == "1"
+    assert registro["cancelamento_codigo"] == "CANCELADA"
+    assert registro["competencia_nfse"] is None
+    assert registro["competencia_consulta"] == "202612"
+
+    linha["tomador_cnpj"] = "11222333000181"
+    registro = carga.linha_para_nfse_xml(linha, baixado_em=AGORA, load_id="x")
+    assert registro["tomador_cpf"] is None
+    assert registro["tomador_cnpj"] == "11222333000181"
+
+
+def test_sincronizar_emitidas_pula_nota_que_o_iss_ja_trouxe():
+    cliente = _cliente_emitidas(CHAVE_EMITIDA, CHAVE_NO_ISS)
+    gravadas = {("11222333000181", "43"): ("nfse_123.xml", None, AGORA - timedelta(days=3))}
+
+    resumo, gravar, _ = _sincronizar_emitidas(cliente, gravadas=gravadas)
+
+    assert [c.args[0] for c in cliente.visualizar.call_args_list] == [CHAVE_EMITIDA]
+    assert resumo.ja_no_iss == 1
+    assert resumo.gravadas == 1
+
+
+def test_sincronizar_emitidas_relê_so_a_nacional_antiga_e_nao_cancelada():
+    recente, antiga, cancelada = CHAVE_EMITIDA, CHAVE_NO_ISS, CHAVE_SUBST
+    cliente = _cliente_emitidas(recente, antiga, cancelada)
+    nacionais = {
+        recente: (None, AGORA - timedelta(hours=2)),
+        antiga: (None, AGORA - timedelta(days=2)),
+        cancelada: ("CANCELADA", AGORA - timedelta(days=2)),
+    }
+
+    _sincronizar_emitidas(cliente, nacionais=nacionais)
+
+    assert [c.args[0] for c in cliente.visualizar.call_args_list] == [antiga]
+
+
+def test_gravar_nfse_xml_apaga_pela_row_hash_e_insere():
+    conexao = MagicMock()
+    cursor = conexao.cursor.return_value.__enter__.return_value
+    registros = [{"row_hash": "h1", "numero_nfse": "1"}, {"row_hash": "h2", "numero_nfse": "2"}]
+
+    with patch.object(carga, "execute_values") as inserir:
+        assert carga.gravar_nfse_xml(conexao, "api_prontocardio", registros) == 2
+
+    assert cursor.execute.call_args.args[1] == (["h1", "h2"],)
+    assert inserir.call_args.args[2] == [("h1", "1"), ("h2", "2")]
+    assert carga.gravar_nfse_xml(conexao, "api_prontocardio", []) == 0

@@ -40,7 +40,8 @@ def _data(valor: object) -> date | None:
     description=(
         "Lê no Emissor Nacional (nfse.gov.br) as NFS-e EMITIDAS pelas inscrições "
         "do grupo, pela tela Visualizar (abas Pessoas, Serviço e Valores), de hora "
-        "em hora, e grava nfse_nacional_emitidas para o Acompanhamento Particular."
+        "em hora, e grava em nfse_xml (mesma tabela das emitidas do ISS) as que "
+        "o ISS Fortaleza não trouxe."
     ),
     schedule=os.getenv("NFSE_NACIONAL_EMITIDAS_SCHEDULE", "20 * * * *"),
     start_date=pendulum.datetime(2026, 12, 1, tz="America/Fortaleza"),

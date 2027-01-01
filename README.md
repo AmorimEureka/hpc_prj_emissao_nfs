@@ -27,7 +27,7 @@ Emissão e extração são funcionalidades independentes:
 | `extracao_nfse` | Consultar notas existentes, baixar XML e carregar `nfse_xml` | A cada 15 minutos ou manualmente |
 | `extracao_nfse_tomador` | Baixar as NFS-e **recebidas** (Serviços Tomados) e carregar `nfse_xml_tomador` para o Contas a Pagar | A cada 2 horas, 07h40–19h40, seg–sáb, ou manualmente |
 | `extracao_nfse_nacional_recebidas` | Ler as NFS-e **recebidas** no Emissor Nacional (nfse.gov.br) pela tela Visualizar e carregar `nfse_nacional_recebidas` | De hora em hora (minuto 50), todos os dias, ou manualmente |
-| `extracao_nfse_nacional_emitidas` | Ler as NFS-e **emitidas** pelas inscrições no Emissor Nacional pela tela Visualizar e carregar `nfse_nacional_emitidas` (Acompanhamento Particular) | De hora em hora (minuto 20), todos os dias, ou manualmente |
+| `extracao_nfse_nacional_emitidas` | Ler as NFS-e **emitidas** pelas inscrições no Emissor Nacional pela tela Visualizar e carregar em `nfse_xml` (mesma tabela das emitidas do ISS) as que o ISS não trouxe | De hora em hora (minuto 20), todos os dias, ou manualmente |
 | `extracao_demonstrativo_conta_ipm` | Extrair contas médicas e carregar `demonstrativo_conta_ipm` | Diariamente às 04:00 ou manualmente |
 | `extracao_processos_virtuais_spu` | Extrair processos e PDFs IPM do SPU | Diariamente às 08:20 (Fortaleza) ou manualmente |
 | `extracao_documentos_financeiros_spu` | Ler empenho, NFS-e e comprovante de pagamento do IPM no SPU | Acionada depois dos relatórios SPU ou manualmente |
@@ -937,10 +937,26 @@ docker exec -it prj-web-nfs_1f87bb-scheduler-1 \
 
 Mesmo cliente, login e leitura da tela Visualizar das recebidas, mas na lista
 **NFS-e Emitidas** (`/Notas/Emitidas`) de cada inscrição de
-`NFSE_NACIONAL_INSCRICOES`. Grava em `api_prontocardio.nfse_nacional_emitidas`
-(mesmas colunas de `nfse_nacional_recebidas`; o tomador fica em `tomador_cnpj`,
-com CPF ou CNPJ), que a API usa para localizar a NFS-e de cada atendimento no
-Acompanhamento Particular.
+`NFSE_NACIONAL_INSCRICOES`. Grava na **mesma tabela das emitidas do ISS
+Fortaleza** (`api_prontocardio.nfse_xml`), no formato dela, para o Receita
+Certa continuar lendo um lugar só:
+
+- Nota que o ISS já trouxe (mesmo CNPJ do prestador + número, tirados da
+  chave) **não é lida nem gravada** de novo; as duas fontes numeram igual.
+- Nota só do Nacional entra com `arquivo_origem = emissor_nacional/<chave>`,
+  `codigo_verificacao_nfse` vazio, `row_hash` = SHA-256 de
+  `emissor_nacional:<chave>` e, em `xml_campos`, o JSON
+  `{"origem", "chave_acesso", "situacao_nfse", "abas"}` com os dados raspados
+  da tela Visualizar. O portal não entrega o PDF sem captcha: a API monta o
+  DANFSe a partir de `abas`.
+- Formatos iguais aos do XML do ISS: competência `AAAA-MM-01-03:00`,
+  alíquota em fração (`0.0200`), valores `123.45`, `iss_retido` `1`/`2`,
+  tomador em `tomador_cpf` ou `tomador_cnpj` conforme o documento.
+- Releitura depois de `NFSE_NACIONAL_REVISITAR_HORAS` (capta cancelamento:
+  `cancelamento_codigo` preenchido); a gravação apaga e insere pela
+  `row_hash`, na mesma transação.
+- A carga do ISS passa a pular a nota que já está na tabela pelo CNPJ +
+  número (gravada pelo Nacional), para não duplicar.
 
 Diferenças do portal nas emitidas: o link "Visualizar" usa 50 caracteres
 alfanuméricos (a chave das recebidas tem só dígitos), a data da lista fica em
@@ -950,7 +966,7 @@ cabeçalho.
 | Variável | Padrão |
 |---|---|
 | `NFSE_NACIONAL_EMITIDAS_SCHEDULE` | `20 * * * *` |
-| `NFSE_NACIONAL_EMITIDAS_TABLE` | `nfse_nacional_emitidas` |
+| `NFSE_NACIONAL_EMITIDAS_TABLE` | `nfse_xml` |
 | `NFSE_NACIONAL_JANELA_DIAS` / `NFSE_NACIONAL_REVISITAR_HORAS` | compartilhadas com as recebidas |
 
 ### Uso pela linha de comando
